@@ -786,6 +786,36 @@ export default testSuite(({ describe }) => {
 				).every(Boolean);
 				expect(allFreePresent).toBe(true);
 			});
+
+			test('enforces maxVisible for nested task.group inside another task', async () => {
+				// Regression test for issue #60: maxVisible should work for task.group
+				// inside another task. When a task.group with maxVisible runs inside a
+				// parent task, the children should be truncated with a (+ N ...) summary.
+				await using fixture = await createFixture({
+					'test.mjs': `
+					import task from '#tasuku';
+					import { setTimeout } from 'node:timers/promises';
+
+					await task('Root task', async ({ task }) => {
+						await task.group(t =>
+							Array.from({ length: 10 }, (_, i) => t('Nested-' + (i + 1), async () => {
+								await setTimeout(100);
+							})),
+							{ concurrency: 1, maxVisible: 4 },
+						);
+					});
+					`,
+				}, { tempDir });
+
+				const result = await nodePty(fixture.getPath('test.mjs'), {
+					cols: 80,
+					rows: 40,
+				});
+				expect(result.exitCode).toBe(0);
+
+				// Summary line should appear showing hidden tasks
+				expect(result.rawOutput).toMatch(/\(\+ \d+ (queued|completed|loading)/);
+			});
 		});
 	});
 });
