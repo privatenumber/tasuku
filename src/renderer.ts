@@ -125,7 +125,28 @@ export const createRenderer = (
 		return gray('◼');
 	};
 
-	const renderTask = (task: TaskList[number], depth: number): string => {
+	const renderHiddenSummary = (hiddenTasks: TaskList, depth: number): string => {
+		const indent = '  '.repeat(depth);
+		const parts: string[] = [];
+		let loading = 0;
+		let pending = 0;
+		let completed = 0;
+		for (const task of hiddenTasks) {
+			if (task.state === 'loading') {
+				loading += 1;
+			} else if (task.state === 'pending') {
+				pending += 1;
+			} else {
+				completed += 1;
+			}
+		}
+		if (loading > 0) { parts.push(`${loading} loading`); }
+		if (pending > 0) { parts.push(`${pending} queued`); }
+		if (completed > 0) { parts.push(`${completed} completed`); }
+		return `${indent}${dim(`(+ ${parts.join(', ')})`)}\n`;
+	};
+
+	const renderTask = (task: TaskList[number], depth: number, childMaxLines?: number): string => {
 		const indent = '  '.repeat(depth);
 		const hasChildren = task.children && task.children.length > 0;
 		const icon = getIcon(task.state, hasChildren);
@@ -173,9 +194,20 @@ export const createRenderer = (
 			}
 		}
 
-		// Render children recursively
+		// Render children recursively with optional maxLines limit
 		if (hasChildren) {
-			line += renderTaskList(task.children, depth + 1);
+			if (childMaxLines === undefined) {
+				line += renderTaskList(task.children, depth + 1);
+			} else {
+				const headerLines = line.split('\n').length - 1;
+				const childBudget = childMaxLines - headerLines;
+				if (childBudget >= 1) {
+					line += renderTaskList(task.children, depth + 1, childBudget);
+				} else {
+					hasHiddenTasks = true;
+					line += renderHiddenSummary(task.children, depth + 1);
+				}
+			}
 		}
 
 		return line;
@@ -190,86 +222,85 @@ export const createRenderer = (
 
 	let isFinalRender = false;
 
-	const renderTaskList = (tasks: TaskList, depth = 0): string => {
-		// Only apply visible lines limit and sorting at root level
+	const renderTaskList = (tasks: TaskList, depth = 0, maxLinesOverride?: number): string => {
+		let maxLines: number | undefined;
 		if (depth === 0) {
 			// Only skip the limit on the final render (clear/destroy) when
 			// no explicit maxVisible was set. During normal renders, we must
 			// keep the limit because ANSI cursor movement can't reach lines
 			// that scrolled off screen, which would break the next redraw.
 			const skipLimit = isFinalRender && maxVisibleOverride === undefined;
-
-			if (!skipLimit) {
-				const maxLines = getVisibleLinesLimit();
-
-				// Sort by state only when truncation is needed — preserves
-				// insertion order so active tasks bubble up only when some
-				// tasks must be hidden.
-				const sortedTasks = [...tasks].sort(
-					(a, b) => getStatePriority(a.state) - getStatePriority(b.state),
-				);
-
-				let output = '';
-				let lineCount = 0;
-				let renderedTaskCount = 0;
-
-				for (let i = 0; i < sortedTasks.length; i += 1) {
-					const taskOutput = renderTask(sortedTasks[i], depth);
-					const taskLines = taskOutput.split('\n').length - 1; // -1 because split creates extra empty element
-					const hasMoreTasks = i < sortedTasks.length - 1;
-
-					// Reserve 1 line for the "(X more tasks)" summary if there are more
-					const reservedLines = hasMoreTasks ? 1 : 0;
-
-					// Check if adding this task would exceed the limit
-					// Always show at least one task
-					if (lineCount + taskLines + reservedLines > maxLines && renderedTaskCount > 0) {
-						break;
-					}
-
-					output += taskOutput;
-					lineCount += taskLines;
-					renderedTaskCount += 1;
-				}
-
-				const hiddenTasks = sortedTasks.slice(renderedTaskCount);
-				hasHiddenTasks = hiddenTasks.length > 0;
-
-				// If nothing was hidden, render in original insertion order.
-				// This re-renders tasks unsorted, but renderTask is a pure
-				// string builder so the cost is negligible.
-				if (!hasHiddenTasks) {
-					return tasks.map(task => renderTask(task, depth)).join('');
-				}
-
-				const parts: string[] = [];
-				let loading = 0;
-				let pending = 0;
-				let completed = 0;
-				for (const task of hiddenTasks) {
-					if (task.state === 'loading') {
-						loading += 1;
-					} else if (task.state === 'pending') {
-						pending += 1;
-					} else {
-						completed += 1;
-					}
-				}
-				if (loading > 0) { parts.push(`${loading} loading`); }
-				if (pending > 0) { parts.push(`${pending} queued`); }
-				if (completed > 0) { parts.push(`${completed} completed`); }
-				const hiddenText = `(+ ${parts.join(', ')})`;
-				const styledHiddenText = dim(hiddenText);
-				output += `${styledHiddenText}\n`;
-
-				return output;
-			}
-
 			hasHiddenTasks = false;
+			if (skipLimit) {
+				return tasks.map(task => renderTask(task, depth)).join('');
+			}
+			maxLines = getVisibleLinesLimit();
+		} else {
+			maxLines = maxLinesOverride;
+		}
+
+		if (maxLines === undefined) {
 			return tasks.map(task => renderTask(task, depth)).join('');
 		}
 
-		return tasks.map(task => renderTask(task, depth)).join('');
+		// Sort by state only when truncation is needed — preserves
+		// insertion order so active tasks bubble up only when some
+		// tasks must be hidden.
+		const sortedTasks = [...tasks].sort(
+			(a, b) => getStatePriority(a.state) - getStatePriority(b.state),
+		);
+
+		let output = '';
+		let lineCount = 0;
+		let renderedTaskCount = 0;
+		let truncatedChild = false;
+
+		for (let i = 0; i < sortedTasks.length; i += 1) {
+			let taskOutput = renderTask(sortedTasks[i], depth);
+			let taskLines = taskOutput.split('\n').length - 1; // -1 because split creates extra empty element
+			const hasMoreTasks = i < sortedTasks.length - 1;
+
+			// Reserve 1 line for the "(X more tasks)" summary if there are more
+			const reservedLines = hasMoreTasks ? 1 : 0;
+
+			// Check if adding this task would exceed the limit
+			// Always show at least one task
+			if (lineCount + taskLines + reservedLines > maxLines) {
+				if (renderedTaskCount > 0) {
+					break;
+				}
+				if (sortedTasks[i].children && sortedTasks[i].children.length > 0) {
+					const hadHiddenBefore = hasHiddenTasks;
+					const childMaxLines = Math.max(1, maxLines - lineCount - reservedLines);
+					taskOutput = renderTask(sortedTasks[i], depth, childMaxLines);
+					taskLines = taskOutput.split('\n').length - 1;
+					if (hasHiddenTasks && !hadHiddenBefore) {
+						truncatedChild = true;
+					}
+				}
+			}
+
+			output += taskOutput;
+			lineCount += taskLines;
+			renderedTaskCount += 1;
+		}
+
+		const hiddenTasks = sortedTasks.slice(renderedTaskCount);
+		const hasLocalHidden = hiddenTasks.length > 0;
+
+		if (hasLocalHidden) {
+			hasHiddenTasks = true;
+			output += renderHiddenSummary(hiddenTasks, depth);
+			return output;
+		}
+
+		// If nothing was hidden at this level or in descendants, render in
+		// original insertion order.
+		if (!truncatedChild) {
+			return tasks.map(task => renderTask(task, depth)).join('');
+		}
+
+		return output;
 	};
 
 	const handleConsoleOutput = (_stream: 'stdout' | 'stderr', data: string) => {
