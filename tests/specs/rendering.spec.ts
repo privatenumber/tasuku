@@ -2,6 +2,7 @@ import { testSuite, expect } from 'manten';
 import { createFixture } from 'fs-fixture';
 import ansiEscapes from 'ansi-escapes';
 import ansis from 'ansis';
+import stripAnsi from 'strip-ansi';
 import { node } from '../utils/node.js';
 import { nodePty } from '../utils/pty.js';
 import { tempDir } from '../utils/temp-dir.js';
@@ -167,6 +168,34 @@ export default testSuite(({ describe }) => {
 				+ `${ansiEscapes.cursorRestorePosition}${ansiEscapes.eraseDown}${ansis.yellow('❯')} Parent\n`
 				+ `  ${ansis.green('✔')} Child`,
 			);
+		});
+
+		test('parent task shows spinner again after its children finish while it is still running', async () => {
+			await using fixture = await createFixture({
+				'test.mjs': `
+				import task from '#tasuku';
+				import { setTimeout } from 'node:timers/promises';
+
+				await task('Parent', async ({ task }) => {
+					await task('Child', async () => {
+						await setTimeout(100);
+					});
+					await setTimeout(400);
+				});
+				`,
+			}, { tempDir });
+
+			const result = await node(fixture.getPath('test.mjs'));
+			expect(result.stderr).toBe('');
+
+			const stripped = stripAnsi(result.stdout);
+
+			// While the child is loading, the parent shows the pointer (❯)
+			expect(stripped).toContain('❯ Parent\n  ⠋ Child');
+
+			// After the child has finished but while the parent is still
+			// running, the parent shows a spinner frame instead of the pointer
+			expect(stripped).toContain('⠋ Parent\n  ✔ Child');
 		});
 
 		test('sequential tasks preserve insertion order', async () => {

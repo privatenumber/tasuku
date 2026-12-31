@@ -92,33 +92,41 @@ export const createRenderer = (
 
 	// Exit handler registered after render() is defined (see below)
 
-	const getIcon = (state: TaskList[number]['state'], hasChildren: boolean): string => {
-		if (state === 'pending') {
+	// A task in the loading state shows the spinner unless at least one of
+	// its children is still loading (in which case the pointer marks the
+	// child that is still running).
+	const hasLoadingChildren = (task: TaskList[number]): boolean => {
+		const children = task.children;
+		return Boolean(children && children.some(child => child.state === 'loading'));
+	};
+
+	const getIcon = (task: TaskList[number], hasChildren: boolean): string => {
+		if (task.state === 'pending') {
 			return gray('◼');
 		}
 
-		if (state === 'loading') {
-			if (hasChildren) {
+		if (task.state === 'loading') {
+			if (hasLoadingChildren(task)) {
 				return yellow('❯');
 			}
 			return yellow(SPINNER_FRAMES[spinnerFrame]);
 		}
 
-		if (state === 'success') {
+		if (task.state === 'success') {
 			if (hasChildren) {
 				return yellow('❯');
 			}
 			return green('✔');
 		}
 
-		if (state === 'error') {
+		if (task.state === 'error') {
 			if (hasChildren) {
 				return red('❯');
 			}
 			return red('✖');
 		}
 
-		if (state === 'warning') {
+		if (task.state === 'warning') {
 			return yellow('⚠');
 		}
 
@@ -128,7 +136,7 @@ export const createRenderer = (
 	const renderTask = (task: TaskList[number], depth: number): string => {
 		const indent = '  '.repeat(depth);
 		const hasChildren = task.children && task.children.length > 0;
-		const icon = getIcon(task.state, hasChildren);
+		const icon = getIcon(task, hasChildren);
 
 		let line = `${indent}${icon} ${task.title}`;
 		if (task.status) {
